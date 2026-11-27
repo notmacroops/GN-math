@@ -1,1 +1,2 @@
-gn math and shiiiit notmacroops.github.io/GN-math/
+gn math and shiiiit 
+[the site](notmacroops.github.io/GN-math/)
