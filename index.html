@@ -910,6 +910,17 @@ body.no-scroll { overflow: hidden; }
 .suggestion-info small { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .suggestion-actions { display: flex; gap: 0.35rem; flex-shrink: 0; }
 .mini-btn.danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+.admin-head-actions { display: flex; align-items: center; gap: 0.5rem; }
+.play-filter { display: flex; gap: 0.35rem; margin: 0.15rem 0 0.5rem; }
+.play-filter button { background: var(--surface-hover); border: 1px solid var(--border); color: var(--text-muted); padding: 0.35rem 0.7rem; border-radius: 999px; font-weight: 700; font-size: 12px; cursor: pointer; }
+.play-filter button.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.play-list { display: flex; flex-direction: column; gap: 0.35rem; max-height: 320px; overflow: auto; padding-right: 2px; }
+.play-day { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin: 0.45rem 0 0.1rem; }
+.play-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 0.65rem; border: 1px solid var(--border); border-radius: 9px; }
+.play-what { min-width: 0; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+.play-what b { font-size: 13.5px; }
+.play-when { font-size: 12px; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.play-tag { font-size: 10.5px; font-weight: 800; color: var(--primary); background: var(--primary-light); border-radius: 999px; padding: 0.1rem 0.4rem; }
 .badge-custom { background: linear-gradient(135deg, #0ea5e9, #6366f1); }
 .badge-suggest { background: linear-gradient(135deg, #5865f2, #7c3aed); }
 .zone-item.just-added { box-shadow: 0 0 0 3px var(--primary); }
@@ -1059,8 +1070,8 @@ body.no-scroll { overflow: hidden; }
                 <button type="button" onclick="reloadZone()">Reload</button>
                 <button type="button" onclick="shareZone()">Share</button>
                 <button type="button" onclick="fullscreenZone()">Fullscreen</button>
-                <button type="button" onclick="aboutBlank()">New tab</button>
-                <button type="button" onclick="downloadZone()">Download</button>
+                <button id="newTabBtn" type="button" onclick="aboutBlank()">New tab</button>
+                <button id="downloadBtn" type="button" onclick="downloadZone()">Download</button>
                 <button type="button" onclick="closeZone()">Close</button>
             </div>
         </div>
@@ -1607,6 +1618,18 @@ const Social = {
       if (n > 0) out[id] = n;
     });
     return out;
+  },
+
+  // Individual play rows for the admin activity list, newest first.
+  async getRecentPlays(sinceISO, limit) {
+    if (!this.enabled) return null;
+    try {
+      let qs = "plays?select=id,game_id,created_at&order=created_at.desc&limit=" + Number(limit || 300);
+      if (sinceISO) qs += "&created_at=gte." + encodeURIComponent(sinceISO);
+      return await this.req(qs);
+    } catch (e) {
+      return null;
+    }
   },
 
   /* ----- custom games: stored in Supabase so every PC sees them ----- */
@@ -2627,7 +2650,7 @@ function openZone(file, options) {
 
   const token = ++openToken;
 
-  if (file.custom) {
+  if (file.custom || file.html) {
     getCustomHtml(file)
       .then(html => {
         if (token !== openToken || state.current !== file) return;
@@ -3561,6 +3584,8 @@ let pendingAddName = "";
 let pendingSuggestion = null;
 let adminSuggestions = [];
 let suggestBusy = false;
+let adminPlayRange = "today";
+let adminPlays = [];
 
 function fmtBytes(n) {
   n = Number(n) || 0;
@@ -3660,11 +3685,117 @@ async function showAdminPanel() {
       '<button class="mini-btn" type="button" onclick="openAddGame()">Add game</button>' +
     '</div>' +
     '<div class="admin-suggest-head">' +
+      '<b>Recent plays</b>' +
+      '<div class="admin-head-actions">' +
+        '<span id="playCount" class="muted"></span>' +
+        '<button class="link-btn" type="button" onclick="loadRecentPlays()">Refresh</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="play-filter" id="playFilters">' +
+      '<button type="button" data-range="today" class="' + (adminPlayRange === "today" ? "active" : "") + '" onclick="loadRecentPlays(\'today\')">Today</button>' +
+      '<button type="button" data-range="week" class="' + (adminPlayRange === "week" ? "active" : "") + '" onclick="loadRecentPlays(\'week\')">7 days</button>' +
+      '<button type="button" data-range="all" class="' + (adminPlayRange === "all" ? "active" : "") + '" onclick="loadRecentPlays(\'all\')">All</button>' +
+    '</div>' +
+    '<div id="playList" class="play-list"><p class="muted">Loading…</p></div>' +
+    '<div class="admin-suggest-head">' +
       '<b>Suggestions</b>' +
       '<button class="link-btn" type="button" onclick="loadSuggestions()">Refresh</button>' +
     '</div>' +
     '<div id="suggestionList" class="suggestion-list"><p class="muted">Loading…</p></div>');
+  loadRecentPlays(adminPlayRange);
   loadSuggestions();
+}
+
+/* ----- admin: recent play activity ----- */
+function playRangeStart(range) {
+  const d = new Date();
+  if (range === "today") {
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+  if (range === "week") {
+    d.setDate(d.getDate() - 6);
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+  return null;
+}
+
+function playDayLabel(date) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const day = new Date(date);
+  day.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - day) / 864e5);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+async function loadRecentPlays(range) {
+  if (range) adminPlayRange = range;
+  const host = $("playList");
+  if (!host) return;
+
+  const filters = $("playFilters");
+  if (filters) {
+    Array.from(filters.querySelectorAll("button")).forEach(b => {
+      b.classList.toggle("active", b.getAttribute("data-range") === adminPlayRange);
+    });
+  }
+
+  host.innerHTML = '<p class="muted">Loading…</p>';
+  const countEl = $("playCount");
+  if (countEl) countEl.textContent = "";
+
+  const since = playRangeStart(adminPlayRange);
+  const rows = await Social.getRecentPlays(since ? since.toISOString() : null, 300);
+  if (!host.isConnected) return;
+
+  if (!rows) {
+    host.innerHTML = '<p class="muted">Could not load plays. If this is a new setup, run the latest ' +
+      '<code>supabase.sql</code> in the Supabase SQL Editor.</p>' +
+      '<button class="mini-btn" type="button" onclick="copySetupSql()">Copy setup SQL</button>';
+    return;
+  }
+
+  adminPlays = rows;
+  if (countEl) {
+    countEl.textContent = rows.length + (rows.length === 1 ? " play" : " plays") +
+      (rows.length >= 300 ? " (latest 300)" : "");
+  }
+
+  if (!rows.length) {
+    host.innerHTML = '<p class="muted">' +
+      (adminPlayRange === "today" ? "No plays today yet." :
+       adminPlayRange === "week" ? "No plays in the last 7 days." :
+       "No plays recorded yet.") + '</p>';
+    return;
+  }
+
+  let lastDay = "";
+  host.innerHTML = rows.map(p => {
+    const when = new Date(p.created_at);
+    const day = playDayLabel(when);
+    let sep = "";
+    if (day !== lastDay) {
+      lastDay = day;
+      sep = '<div class="play-day">' + esc(day) + '</div>';
+    }
+    const zone = state.zones.find(z => String(z.id) === String(p.game_id)) ||
+      state.customGames.find(g => String(g.id) === String(p.game_id));
+    const custom = (zone && zone.custom) || Number(p.game_id) <= -100000;
+    const name = zone ? zone.name : (Number(p.game_id) <= -100000 ? "Deleted custom game" : "Game #" + p.game_id);
+    return sep +
+      '<div class="play-row">' +
+        '<div class="play-what">' +
+          '<b>' + esc(name) + '</b>' +
+          (custom ? '<span class="play-tag">from ' + esc(customCredit()) + '</span>' : "") +
+        '</div>' +
+        '<div class="play-when" title="' + esc(when.toLocaleString()) + '">' + esc(when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })) + '</div>' +
+      '</div>';
+  }).join("");
+  host.scrollTop = 0;
 }
 
 async function loadSuggestions() {
